@@ -49,12 +49,19 @@ const uploadPicture = async (imgurl: string, token: string, date: string) => {
     body: formData,
   });
 
+  const json = await response.json();
+
+  if (response.status === 400) {
+    if (json.message === 'Image already exists') {
+      return json;
+    }
+  }
+
   if (!response.ok) {
     throw new Error(`Failed to upload image: ${response.status} ${response.statusText}`);
   }
 
-  const data = await response.json();
-  return data;
+  return json;
 }
 
 const login = async (username: string, password: string): Promise<TokenResponse> => {
@@ -136,11 +143,11 @@ export async function apply(ctx: Context, config: Config) {
     logger.warn('Username or password is missing. Cannot log in.');
   }
 
-  let currentDate = new Date().toISOString().split('T')[0];
+  let recordDate = new Date().toISOString().split('T')[0];
+  let lastUploadDate = new Date();
 
   ctx.command('wardrobe/upload', 'Upload an image to the wardrobe service').alias('上传图片')
     .action(async ({ session }, ...rest) => {
-      console.log('23456');
       if (!token) {
         return 'Not logged in. Please check your credentials.';
       }
@@ -161,6 +168,9 @@ export async function apply(ctx: Context, config: Config) {
         group = session.userId
       }
       listenQueue.push({ status: 'waiting', group: group, user: session.userId });
+      if (new Date(Date.now() - 3 * 3600 * 1000).toISOString().split('T')[0] !== new Date(lastUploadDate.getTime() - 3 * 3600 * 1000).toISOString().split('T')[0]) {
+        recordDate = new Date().toISOString().split('T')[0];
+      }
       return 'waiting for image upload...';
     });
 
@@ -223,8 +233,8 @@ export async function apply(ctx: Context, config: Config) {
       if (!date.match(/^\d{4}-\d{2}-\d{2}$/)) {
         return 'Invalid date format. Please use YYYY-MM-DD.';
       }
-      currentDate = date;
-      return `Date set to ${currentDate}`;
+      recordDate = date;
+      return `Date set to ${recordDate}`;
     });
 
   ctx.middleware(async (session, next) => {
@@ -246,19 +256,25 @@ export async function apply(ctx: Context, config: Config) {
                   logger.error('Error checking token validity:', error);
                   return 'Error checking token validity.';
                 }
-                const response = await uploadPicture(src, token!.access, currentDate);
-                listen.status = "done"
+                const response = await uploadPicture(src, token!.access, recordDate);
+                if (response.message === 'Image already exists') {
+                  await session.send(`Image already exists: ${response.md5}`);
+                  listen.status = "done";
+                  return;
+                }
+                listen.status = "done";
+                lastUploadDate = new Date();
                 await session.send(`Image uploaded successfully: ${response.md5}`);
               } catch (error) {
                 logger.error('Error uploading image:', error);
-                listen.status = "error"
+                listen.status = "error";
                 await session.send('Error uploading image.');
               }
             }
           } else if (listen.status == "batch_waiting") {
             if (session.content === '停止' || session.content === 'stop' || session.content === 'Stop') {
-              listen.status = "done"
-              await session.send('Batch upload stopped.')
+              listen.status = "done";
+              await session.send('Batch upload stopped.');
             } else if (session.event.message.elements[0].type == "img") {
               const src = session.event.message.elements[0].attrs.src
               try {
@@ -272,7 +288,12 @@ export async function apply(ctx: Context, config: Config) {
                   logger.error('Error checking token validity:', error);
                   return 'Error checking token validity.';
                 }
-                const response = await uploadPicture(src, token!.access, currentDate);
+                const response = await uploadPicture(src, token!.access, recordDate);
+                if (response.message === 'Image already existsd') {
+                  await session.send(`Image already exists: ${response.md5}`);
+                  return;
+                }
+                lastUploadDate = new Date();
                 await session.send(`Image uploaded successfully: ${response.md5}`);
               } catch (error) {
                 logger.error('Error uploading image:', error);
